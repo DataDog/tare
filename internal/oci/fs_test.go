@@ -159,3 +159,47 @@ func TestFSWalkDirStatUsesMetadata(t *testing.T) {
 		t.Errorf("walkFS.Stat uid = %d, want 42", stat.Uid)
 	}
 }
+
+func TestFSStatInodes(t *testing.T) {
+	tl := newTestLayout(t)
+	l := tl.build([]layerEntry{
+		{Name: "a", Content: []byte("a"), Mode: 0o644},
+		{Name: "b", Content: []byte("b"), Mode: 0o644},
+		{Name: "a-hardlink", Type: tar.TypeLink, Linkname: "a"},
+		{Name: "a-symlink", Type: tar.TypeSymlink, Linkname: "a"},
+	})
+
+	result, err := l.Extract(t.TempDir(), "linux", "amd64")
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	defer result.Root.Close()
+
+	fsys := NewFS(result, "/")
+	inode := func(name string) uint64 {
+		t.Helper()
+		info, err := fsys.Stat(name)
+		if err != nil {
+			t.Fatalf("Stat(%s): %v", name, err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatalf("Stat(%s).Sys() did not return *syscall.Stat_t", name)
+		}
+		return stat.Ino
+	}
+
+	a, b := inode("/a"), inode("/b")
+	if a == 0 || b == 0 {
+		t.Errorf("inodes = %d, %d, want non-zero", a, b)
+	}
+	if a == b {
+		t.Errorf("distinct files share inode %d", a)
+	}
+	if got := inode("/a-hardlink"); got != a {
+		t.Errorf("hardlink inode = %d, want %d", got, a)
+	}
+	if got := inode("/a-symlink"); got != a {
+		t.Errorf("symlink target inode = %d, want %d", got, a)
+	}
+}

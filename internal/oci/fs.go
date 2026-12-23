@@ -52,7 +52,7 @@ func (f *FS) Stat(name string) (fs.FileInfo, error) {
 	}
 
 	if meta, ok := f.metadata[name]; ok && meta.Mode.Type()&fs.ModeSymlink == 0 {
-		return &fileInfo{name: realInfo.Name(), meta: meta}, nil
+		return &fileInfo{name: realInfo.Name(), meta: meta, real: realInfo}, nil
 	}
 
 	// Path is a symlink in metadata — try to resolve the target.
@@ -63,7 +63,7 @@ func (f *FS) Stat(name string) (fs.FileInfo, error) {
 		}
 		target = path.Clean(target)
 		if targetMeta, ok := f.metadata[target]; ok && targetMeta.Mode.Type()&fs.ModeSymlink == 0 {
-			return &fileInfo{name: realInfo.Name(), meta: targetMeta}, nil
+			return &fileInfo{name: realInfo.Name(), meta: targetMeta, real: realInfo}, nil
 		}
 	}
 
@@ -101,6 +101,7 @@ func (m *metaFS) ReadDir(name string) ([]fs.DirEntry, error) {
 type fileInfo struct {
 	name string
 	meta *FileMeta
+	real fs.FileInfo // on-disk info, for the inode; nil if not known
 }
 
 func (fi *fileInfo) Name() string       { return fi.name }
@@ -111,9 +112,16 @@ func (fi *fileInfo) IsDir() bool        { return fi.meta.Mode.IsDir() }
 
 // Sys returns a *syscall.Stat_t with Uid and Gid populated from the
 // tar metadata, so existing uid/gid checks work without modification.
+// Other fields, notably Ino, come from the extracted file when known and
+// are zero otherwise.
 func (fi *fileInfo) Sys() any {
-	return &syscall.Stat_t{
-		Uid: uint32(fi.meta.UID),
-		Gid: uint32(fi.meta.GID),
+	st := &syscall.Stat_t{}
+	if fi.real != nil {
+		if r, ok := fi.real.Sys().(*syscall.Stat_t); ok {
+			*st = *r
+		}
 	}
+	st.Uid = uint32(fi.meta.UID)
+	st.Gid = uint32(fi.meta.GID)
+	return st
 }
