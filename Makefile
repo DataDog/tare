@@ -9,11 +9,11 @@ $(if $(shell $(TAR) --version 2>&1 | grep GNU),,$(error GNU tar required; instal
 endef
 
 # Versions
-TOYBOX_VERSION := 0.8.13
+TOYBOX_VERSION := 0.8.15
 
 # Checksums (sha256)
-TOYBOX_SHA256_amd64 := 8c98795a15db31ea55c8065fed379db3669766b7a714c46b009d8bfb87b25ffd
-TOYBOX_SHA256_arm64 := b3508e5f51a0d429c1bda9d500d98d97dc0b86571762eeb099495eb238a8c52a
+TOYBOX_SHA256_amd64 := 38e03ffd8aead8ca26833e1e5c90a9ea7250f3719c29d779ebff7aa55c9d2dac
+TOYBOX_SHA256_arm64 := be360e78774c9ad599f2c0a606a2a7579840f9957ffccdc9898b0dd8e3f87e88
 
 # Toybox release-filename suffix per Go arch
 TOYBOX_TARGET_amd64 := x86_64
@@ -47,7 +47,7 @@ harness-amd64: $(APPLETS_FILE)
 harness-arch: $(HARNESS_DIR)/bin/toybox $(HARNESS_DIR)/bin/tare-tool $(APPLETS_FILE)
 	@# Symlink each toybox applet next to the toybox binary. The applet list
 	@# is enumerated once at top level (see $(APPLETS_FILE)) using the host
-	@# arch; toybox 0.8.13 ships an identical applet set across architectures.
+	@# arch; toybox $(TOYBOX_VERSION) ships an identical applet set across architectures.
 	@# Cross-arch enumeration was the source of a silent failure that shipped
 	@# a harness with no applet symlinks.
 	@while read applet; do \
@@ -72,13 +72,14 @@ harness-arch: $(HARNESS_DIR)/bin/toybox $(HARNESS_DIR)/bin/tare-tool $(APPLETS_F
 
 # --- toybox ---
 
-$(DOWNLOAD_DIR)/toybox-%:
+# The version is part of the filename so a version bump invalidates the cache.
+$(DOWNLOAD_DIR)/toybox-$(TOYBOX_VERSION)-%:
 	@mkdir -p $(DOWNLOAD_DIR)
-	curl -sfL -o $@ https://landley.net/toybox/bin/toybox-$(TOYBOX_TARGET_$*)
+	curl -sfL -o $@ https://landley.net/toybox/downloads/binaries/$(TOYBOX_VERSION)/toybox-$(TOYBOX_TARGET_$*)
 	@echo "$(TOYBOX_SHA256_$*)  $@" | shasum -a 256 -c -
 	chmod +x $@
 
-$(HARNESS_DIR)/bin/toybox: $(DOWNLOAD_DIR)/toybox-$(GOARCH)
+$(HARNESS_DIR)/bin/toybox: $(DOWNLOAD_DIR)/toybox-$(TOYBOX_VERSION)-$(GOARCH)
 	@mkdir -p $(HARNESS_DIR)/bin
 	cp $< $@
 	chmod +x $@
@@ -89,7 +90,7 @@ $(HARNESS_DIR)/bin/toybox: $(DOWNLOAD_DIR)/toybox-$(GOARCH)
 # Toybox prints applets whitespace-separated across multiple lines —
 # we normalize to one-per-line so the count guard below is meaningful
 # and the read loop in harness-arch is straightforward.
-$(APPLETS_FILE): $(DOWNLOAD_DIR)/toybox-$(HOST_ARCH)
+$(APPLETS_FILE): $(DOWNLOAD_DIR)/toybox-$(TOYBOX_VERSION)-$(HOST_ARCH)
 	@mkdir -p $(@D)
 	docker run --rm --platform=linux/$(HOST_ARCH) \
 		-v $(CURDIR)/$<:/usr/local/bin/toybox:ro \
