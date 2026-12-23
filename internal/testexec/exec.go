@@ -324,7 +324,8 @@ func modeType(mode os.FileMode) string {
 
 // checkPermissions compares info.Mode() against the spec's permissions
 // string. The spec accepts either an octal form (starts with a digit) or
-// an rwx form (starts with -, d, or l).
+// an rwx form (starts with -, d, or l). Both forms cover the setuid, setgid,
+// and sticky bits.
 func checkPermissions(mode os.FileMode, spec string) error {
 	if spec == "" {
 		return nil
@@ -338,17 +339,74 @@ func checkPermissions(mode os.FileMode, spec string) error {
 		if err != nil {
 			return fmt.Errorf("invalid octal permissions %q: %v", spec, err)
 		}
-		got := mode.Perm()
-		if uint32(got) != uint32(want) {
-			return fmt.Errorf("permissions: expected %s, got %#o", spec, got)
+		got := unixPerm(mode)
+		if got != uint32(want) {
+			return fmt.Errorf("permissions: expected %s, got %04o", spec, got)
 		}
 		return nil
 	}
-	got := mode.String()
+	got := lsMode(mode)
 	if got != spec {
 		return fmt.Errorf("permissions: expected %s, got %s", spec, got)
 	}
 	return nil
+}
+
+// unixPerm returns the traditional 12-bit Unix permission value (07777).
+// os.FileMode keeps setuid, setgid, and sticky in high bits that Perm() drops.
+func unixPerm(mode os.FileMode) uint32 {
+	perm := uint32(mode.Perm())
+	if mode&os.ModeSetuid != 0 {
+		perm |= 0o4000
+	}
+	if mode&os.ModeSetgid != 0 {
+		perm |= 0o2000
+	}
+	if mode&os.ModeSticky != 0 {
+		perm |= 0o1000
+	}
+	return perm
+}
+
+// lsMode formats mode as `ls -l` does. os.FileMode.String() differs for
+// symlinks ("L") and special bits (extra leading characters).
+func lsMode(mode os.FileMode) string {
+	buf := []byte("-rwxrwxrwx")
+	switch {
+	case mode&os.ModeSymlink != 0:
+		buf[0] = 'l'
+	case mode.IsDir():
+		buf[0] = 'd'
+	case mode&os.ModeCharDevice != 0:
+		buf[0] = 'c'
+	case mode&os.ModeDevice != 0:
+		buf[0] = 'b'
+	case mode&os.ModeNamedPipe != 0:
+		buf[0] = 'p'
+	case mode&os.ModeSocket != 0:
+		buf[0] = 's'
+	}
+	for i := range 9 {
+		if mode&(1<<(8-i)) == 0 {
+			buf[i+1] = '-'
+		}
+	}
+	// Special bits replace the execute character: lowercase when execute is
+	// also set, uppercase when it is not.
+	special := func(bit os.FileMode, pos int, withExec, withoutExec byte) {
+		if mode&bit == 0 {
+			return
+		}
+		if buf[pos] == 'x' {
+			buf[pos] = withExec
+		} else {
+			buf[pos] = withoutExec
+		}
+	}
+	special(os.ModeSetuid, 3, 's', 'S')
+	special(os.ModeSetgid, 6, 's', 'S')
+	special(os.ModeSticky, 9, 't', 'T')
+	return string(buf)
 }
 
 // classBitSet reports whether the permission class (owner/group/other/any)

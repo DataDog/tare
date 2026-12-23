@@ -1,6 +1,7 @@
 package testexec
 
 import (
+	"archive/tar"
 	"bytes"
 	"flag"
 	"fmt"
@@ -609,4 +610,59 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestCheckPermissions(t *testing.T) {
+	// Modes are built from tar headers, as they are for real image layers.
+	tests := []struct {
+		name     string
+		typeflag byte
+		mode     int64
+		match    []string
+		noMatch  []string
+	}{
+		{"regular file", tar.TypeReg, 0o644,
+			[]string{"0644", "644", "0o644", "-rw-r--r--"},
+			[]string{"0600", "1644", "drw-r--r--"}},
+		{"sticky dir", tar.TypeDir, 0o1777,
+			[]string{"1777", "01777", "0o1777", "drwxrwxrwt"},
+			[]string{"0777", "777", "drwxrwxrwx", "drwxrwxrwT"}},
+		{"sticky without execute", tar.TypeDir, 0o1776,
+			[]string{"1776", "drwxrwxrwT"},
+			[]string{"0776", "drwxrwxrwt"}},
+		{"setuid", tar.TypeReg, 0o4755,
+			[]string{"4755", "-rwsr-xr-x"},
+			[]string{"0755", "2755", "-rwxr-xr-x"}},
+		{"setuid without execute", tar.TypeReg, 0o4644,
+			[]string{"4644", "-rwSr--r--"},
+			[]string{"0644", "-rw-r--r--"}},
+		{"setgid dir", tar.TypeDir, 0o2755,
+			[]string{"2755", "drwxr-sr-x"},
+			[]string{"0755", "drwxr-xr-x"}},
+		{"setgid without execute", tar.TypeReg, 0o2644,
+			[]string{"2644", "-rw-r-Sr--"},
+			[]string{"0644", "-rw-r-sr--"}},
+		{"all special bits", tar.TypeReg, 0o7777,
+			[]string{"7777", "-rwsrwsrwt"},
+			[]string{"0777"}},
+		{"symlink", tar.TypeSymlink, 0o777,
+			[]string{"0777", "lrwxrwxrwx"},
+			[]string{"-rwxrwxrwx"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hdr := &tar.Header{Name: "x", Typeflag: tt.typeflag, Mode: tt.mode}
+			mode := hdr.FileInfo().Mode()
+			for _, spec := range tt.match {
+				if err := checkPermissions(mode, spec); err != nil {
+					t.Errorf("%s: unexpected error: %v", spec, err)
+				}
+			}
+			for _, spec := range tt.noMatch {
+				if err := checkPermissions(mode, spec); err == nil {
+					t.Errorf("%s: expected mismatch", spec)
+				}
+			}
+		})
+	}
 }
