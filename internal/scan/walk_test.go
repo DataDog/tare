@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/DataDog/tare/internal/oci"
 	"github.com/DataDog/tare/internal/rootfs"
 )
 
@@ -156,5 +158,38 @@ func TestRunEmptyDir(t *testing.T) {
 	}
 	if report.Binaries == nil {
 		t.Error("Binaries should be empty slice, not nil")
+	}
+}
+
+// Files in an OCI layout report tar metadata from Stat. Discovery must still
+// tell them apart, and still deduplicate hardlinks.
+func TestDiscoverOCI(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a-script"), []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, "bin1"), fakeELF, 0o755)
+	os.WriteFile(filepath.Join(dir, "bin2"), fakeELF, 0o755)
+	if err := os.Link(filepath.Join(dir, "bin1"), filepath.Join(dir, "bin3-hardlink")); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	metadata := map[string]*oci.FileMeta{}
+	for _, name := range []string{"/a-script", "/bin1", "/bin2", "/bin3-hardlink"} {
+		metadata[name] = &oci.FileMeta{Mode: 0o755}
+	}
+	fsys := oci.NewFS(&oci.ExtractResult{Root: root, Metadata: metadata}, "/")
+
+	items, _ := collectDiscovered(fsys, []string{"/"}, DefaultLimit)
+	var got []string
+	for _, item := range items {
+		got = append(got, item.path)
+	}
+	if want := []string{"/bin1", "/bin2"}; !slices.Equal(got, want) {
+		t.Errorf("discovered %v, want %v", got, want)
 	}
 }
