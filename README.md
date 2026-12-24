@@ -109,7 +109,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites and details.
 
 Tare can check [OCI image layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md) directories directly — no container runtime needed.
 
-If `--image` points to a directory containing an `oci-layout` file, tare extracts the rootfs from the layer blobs and runs tests against it. All layer blobs must be present in the layout's `blobs/` directory.
+If `--image` points to a directory containing an `oci-layout` file, tare extracts the rootfs from the layer blobs and runs tests against it. All layer blobs must be present in the layout's `blobs/` directory. Scans use `LD_LIBRARY_PATH` from the image config, not from your shell.
 
 ```bash
 # Check a complete OCI layout

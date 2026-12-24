@@ -108,7 +108,7 @@ func discover(fsys rootfs.FS, paths []string, limit int, found chan<- workItem) 
 }
 
 // analyzeBinary analyzes a single ELF binary on the filesystem.
-func analyzeBinary(fsys rootfs.FS, path string) *BinaryResult {
+func analyzeBinary(fsys rootfs.FS, path, libraryPath string) *BinaryResult {
 	f, err := fsys.Open(path)
 	if err != nil {
 		return &BinaryResult{
@@ -131,7 +131,7 @@ func analyzeBinary(fsys rootfs.FS, path string) *BinaryResult {
 	result := &BinaryResult{Info: info}
 
 	if info.Type == tareelf.TypeDynamic {
-		deps, err := tareelf.DepsFromFile(fsys, ef, path, path)
+		deps, err := tareelf.DepsFromFile(fsys, ef, path, path, libraryPath)
 		if err != nil {
 			result.Err = err.Error()
 		} else {

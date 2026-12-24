@@ -40,8 +40,6 @@ func needs(lib string, versions ...string) []elftest.Need {
 }
 
 func TestDepsSymbolVersions(t *testing.T) {
-	t.Setenv("LD_LIBRARY_PATH", "")
-
 	loader := elftest.File{Defines: []string{"GLIBC_2.17"}}
 	libc := elftest.File{Defines: []string{"GLIBC_2.17", "GLIBC_2.31"}}
 
@@ -154,7 +152,7 @@ func TestDepsSymbolVersions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Deps(buildRootFS(t, tt.files), "/app")
+			got, err := Deps(buildRootFS(t, tt.files), "/app", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,8 +166,6 @@ func TestDepsSymbolVersions(t *testing.T) {
 // libb.so and libdeep.so would each find a different libz.so.1. libb.so is a
 // direct dependency, so it's loaded before libdeep.so and its copy wins.
 func TestDepsLoadOrder(t *testing.T) {
-	t.Setenv("LD_LIBRARY_PATH", "")
-
 	fsys := buildRootFS(t, map[string]elftest.File{
 		"/app":            {Needed: []string{"liba.so", "libb.so"}},
 		"/lib/liba.so":    {Needed: []string{"libdeep.so"}},
@@ -181,7 +177,7 @@ func TestDepsLoadOrder(t *testing.T) {
 
 	// Repeat to catch dependence on map iteration order.
 	for range 50 {
-		got, err := Deps(fsys, "/app")
+		got, err := Deps(fsys, "/app", "")
 		if err != nil {
 			t.Fatal(err)
 		}

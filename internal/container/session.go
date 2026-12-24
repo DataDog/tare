@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/DataDog/tare/internal/oci"
 )
@@ -32,6 +33,7 @@ type Session struct {
 	rt    *Runtime
 	id    string
 	image string
+	path  string // PATH for Exec; empty keeps the container's own
 
 	// Config is the parsed image configuration, available after session creation.
 	Config *oci.ImageConfig
@@ -51,13 +53,6 @@ func (r *Runtime) NewSession(opts SessionOpts) (*Session, error) {
 	if opts.Verbose {
 		fmt.Fprintf(os.Stderr, "creating container from %s...\n", opts.Image)
 	}
-	// Prepend the harness PATH so tare-tool and toybox applets resolve
-	// inside the container. User-supplied entries from runtime.env follow,
-	// and docker --env semantics are last-write-wins per key — so a
-	// user-provided PATH overrides this default cleanly.
-	env := []string{"PATH=" + HarnessBinDir + ":" + DefaultContainerPATH}
-	env = append(env, opts.Env...)
-
 	id, err := r.create(createOpts{
 		Image:    opts.Image,
 		Platform: platform,
@@ -66,7 +61,7 @@ func (r *Runtime) NewSession(opts SessionOpts) (*Session, error) {
 		CapDrop:  opts.CapDrop,
 		CapAdd:   opts.CapAdd,
 		Binds:    opts.Binds,
-		Env:      env,
+		Env:      opts.Env,
 		EnvFile:  opts.EnvFile,
 	})
 	if err != nil {
@@ -108,7 +103,33 @@ func (r *Runtime) NewSession(opts SessionOpts) (*Session, error) {
 	}
 
 	success = true
-	return &Session{rt: r, id: id, image: opts.Image, Config: imgConfig}, nil
+	return &Session{
+		rt:     r,
+		id:     id,
+		image:  opts.Image,
+		path:   execPATH(opts.Env, imgConfig),
+		Config: imgConfig,
+	}, nil
+}
+
+// execPATH returns the PATH for commands run in the container: the image's
+// PATH with the harness in front, so that tare-tool and toybox applets resolve.
+// It returns "" if userEnv sets PATH, because the container already has that
+// value and it must be used as is.
+//
+// This is applied on exec rather than on create because the image's PATH may
+// not be known until create has pulled the image.
+func execPATH(userEnv []string, icfg *oci.ImageConfig) string {
+	for _, e := range userEnv {
+		if strings.HasPrefix(e, "PATH=") {
+			return ""
+		}
+	}
+	imagePATH := icfg.Getenv("PATH")
+	if imagePATH == "" {
+		imagePATH = DefaultContainerPATH
+	}
+	return HarnessBinDir + ":" + imagePATH
 }
 
 // ID returns the container ID.
@@ -124,6 +145,10 @@ func (s *Session) Image() string {
 // Exec runs a command inside the container via the harness shell.
 func (s *Session) Exec(opts ExecOpts, args ...string) (int, error) {
 	opts.ID = s.id
+	if s.path != "" {
+		// Entries in opts.Env come later, so they win.
+		opts.Env = append([]string{"PATH=" + s.path}, opts.Env...)
+	}
 	return s.rt.exec(opts, args...)
 }
 

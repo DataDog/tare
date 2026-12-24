@@ -39,7 +39,9 @@ func runTests(args []string) int {
 		return 1
 	}
 
-	failures := testexec.Run(os.Stdout, &plan, meta, testexec.Options{})
+	failures := testexec.Run(os.Stdout, &plan, meta, testexec.Options{
+		LibraryPath: os.Getenv("LD_LIBRARY_PATH"),
+	})
 
 	if failures > 0 {
 		return 1

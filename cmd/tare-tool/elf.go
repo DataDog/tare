@@ -43,7 +43,7 @@ func runElfDeps(args []string) int {
 
 	path := args[0]
 	fsys := defaultRootFS()
-	result, err := tareelf.Deps(fsys, path)
+	result, err := tareelf.Deps(fsys, path, os.Getenv("LD_LIBRARY_PATH"))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "%s: no such file\n", path)

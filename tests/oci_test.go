@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/tare/internal/config"
+	"github.com/DataDog/tare/internal/elf/elftest"
 	"github.com/DataDog/tare/internal/oci"
 	"github.com/DataDog/tare/internal/testexec"
 	"github.com/DataDog/tare/internal/testplan"
@@ -177,8 +179,9 @@ func (h *ociHarness) run(t *testing.T, layout *oci.Layout, cfg *config.Config) t
 
 	var buf bytes.Buffer
 	failures := testexec.Run(&buf, plan, icfg, testexec.Options{
-		FS:         fsys,
-		NoCommands: true,
+		FS:          fsys,
+		NoCommands:  true,
+		LibraryPath: icfg.Getenv("LD_LIBRARY_PATH"),
 	})
 
 	return tapResult{
@@ -356,4 +359,40 @@ func TestOCIScan(t *testing.T) {
 	result := h.run(t, layout, cfg)
 	t.Logf("TAP output:\n%s", result.Output)
 	assertGolden(t, "oci_scan", result)
+}
+
+// Libraries must resolve using the image's LD_LIBRARY_PATH, not the host's.
+func TestOCIScanLibraryPath(t *testing.T) {
+	const app = "/app/app"
+	layer := []layerEntry{
+		{Name: "app/", Type: tar.TypeDir, Mode: 0o755},
+		{Name: "app/app", Mode: 0o755, Content: elftest.Build(t, elftest.File{Needed: []string{"libfoo.so.1"}})},
+		{Name: "opt/libs/", Type: tar.TypeDir, Mode: 0o755},
+		{Name: "opt/libs/libfoo.so.1", Mode: 0o755, Content: elftest.Build(t, elftest.File{})},
+	}
+	cfg := &config.Config{
+		SchemaVersion: 1,
+		Scan:          []config.ScanEntry{{Name: "app", Path: "/app"}},
+	}
+
+	tests := []struct {
+		name     string
+		imageEnv []string
+		hostPath string
+		want     string
+	}{
+		{"set in image", []string{"LD_LIBRARY_PATH=/opt/libs"}, "", app + ": ok"},
+		{"last value in image wins", []string{"LD_LIBRARY_PATH=/none", "LD_LIBRARY_PATH=/opt/libs"}, "", app + ": ok"},
+		{"set only on host", nil, "/opt/libs", app + ": FAIL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("LD_LIBRARY_PATH", tt.hostPath)
+			h := newOCIHarness(t)
+			result := h.run(t, h.build(oci.ImageConfig{Env: tt.imageEnv}, layer), cfg)
+			if !strings.Contains(result.Output, tt.want) {
+				t.Errorf("output doesn't contain %q:\n%s", tt.want, result.Output)
+			}
+		})
+	}
 }
