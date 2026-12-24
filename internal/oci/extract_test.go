@@ -616,12 +616,13 @@ func TestFileModes(t *testing.T) {
 	defer result.Root.Close()
 
 	tests := []struct {
-		path string
-		want fs.FileMode
+		path   string
+		want   fs.FileMode
+		onDisk fs.FileMode // always accessible to the owner
 	}{
-		{"/readonly.txt", 0o444},
-		{"/exec.sh", 0o755},
-		{"/wide-open.txt", 0o666},
+		{"/readonly.txt", 0o444, 0o644},
+		{"/exec.sh", 0o755, 0o755},
+		{"/wide-open.txt", 0o666, 0o666},
 	}
 
 	for _, tt := range tests {
@@ -631,8 +632,8 @@ func TestFileModes(t *testing.T) {
 			continue
 		}
 		got := info.Mode().Perm()
-		if got != tt.want {
-			t.Errorf("%s mode = %o, want %o (on disk)", tt.path, got, tt.want)
+		if got != tt.onDisk {
+			t.Errorf("%s mode = %o, want %o (on disk)", tt.path, got, tt.onDisk)
 		}
 
 		meta := result.Metadata[tt.path]
@@ -643,6 +644,176 @@ func TestFileModes(t *testing.T) {
 		if meta.Mode.Perm() != tt.want {
 			t.Errorf("%s metadata mode = %o, want %o", tt.path, meta.Mode.Perm(), tt.want)
 		}
+	}
+}
+
+// File modes in an image must not stop later entries from being extracted, or
+// extracted files from being read or removed.
+func TestExtractWithoutOwnerPermissions(t *testing.T) {
+	tl := newTestLayout(t)
+	l := tl.build(
+		[]layerEntry{
+			{Name: "file", Content: []byte("one"), Mode: 0o444},
+			{Name: "dir/", Type: tar.TypeDir, Mode: 0o555},
+			{Name: "dir/child", Content: []byte("child"), Mode: 0o644},
+			{Name: "dir/deleted", Content: []byte("x"), Mode: 0o444},
+			{Name: "noaccess/", Type: tar.TypeDir, Mode: 0},
+			{Name: "noaccess/secret", Content: []byte("secret"), Type: tar.TypeReg, Mode: 0},
+		},
+		[]layerEntry{
+			{Name: "file", Content: []byte("two"), Mode: 0o444},
+			{Name: "dir/.wh.deleted", Type: tar.TypeReg},
+		},
+	)
+
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := l.Extract(dest, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	defer result.Root.Close()
+	fsys := NewFS(result, "/")
+
+	for _, tt := range []struct {
+		path, content string
+		mode          fs.FileMode
+	}{
+		{"/file", "two", 0o444},
+		{"/dir/child", "child", 0o644},
+		{"/noaccess/secret", "secret", 0},
+	} {
+		data, err := fsys.ReadFile(tt.path)
+		if err != nil || string(data) != tt.content {
+			t.Errorf("ReadFile(%s) = %q, %v; want %q", tt.path, data, err, tt.content)
+		}
+		info, err := fsys.Lstat(tt.path)
+		if err != nil {
+			t.Errorf("Lstat(%s): %v", tt.path, err)
+		} else if info.Mode().Perm() != tt.mode {
+			t.Errorf("%s mode = %o, want %o", tt.path, info.Mode().Perm(), tt.mode)
+		}
+	}
+	if _, err := fsys.Lstat("/dir/deleted"); err == nil {
+		t.Error("/dir/deleted exists, want it removed by the whiteout")
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		t.Errorf("removing extracted rootfs: %v", err)
+	}
+}
+
+func TestExtractReplacedEntries(t *testing.T) {
+	file := func(name, content string) layerEntry {
+		return layerEntry{Name: name, Content: []byte(content), Mode: 0o644}
+	}
+	dir := func(name string) layerEntry {
+		return layerEntry{Name: name, Type: tar.TypeDir, Mode: 0o755}
+	}
+	link := func(typ byte, name, target string) layerEntry {
+		return layerEntry{Name: name, Type: typ, Linkname: target}
+	}
+	tests := []struct {
+		name         string
+		lower, upper []layerEntry
+		want         map[string]string // path -> content
+		gone         []string          // must not exist, or have metadata
+	}{
+		{
+			name:  "symlink by file",
+			lower: []layerEntry{file("a", "A"), link(tar.TypeSymlink, "b", "a")},
+			upper: []layerEntry{file("b", "B")},
+			want:  map[string]string{"/a": "A", "/b": "B"},
+		},
+		{
+			name:  "hard link by file",
+			lower: []layerEntry{file("a", "A"), link(tar.TypeLink, "b", "a")},
+			upper: []layerEntry{file("b", "B")},
+			want:  map[string]string{"/a": "A", "/b": "B"},
+		},
+		{
+			name:  "symlink by directory",
+			lower: []layerEntry{dir("a/"), file("a/x", "A"), link(tar.TypeSymlink, "b", "a")},
+			upper: []layerEntry{dir("b/"), file("b/x", "B")},
+			want:  map[string]string{"/a/x": "A", "/b/x": "B"},
+		},
+		{
+			name:  "symlink by opaque directory",
+			lower: []layerEntry{dir("a/"), file("a/x", "A"), link(tar.TypeSymlink, "b", "a")},
+			upper: []layerEntry{dir("b/"), {Name: "b/.wh..wh..opq", Type: tar.TypeReg}, file("b/y", "B")},
+			want:  map[string]string{"/a/x": "A", "/b/y": "B"},
+			gone:  []string{"/b/x"},
+		},
+		{
+			name:  "opaque root",
+			lower: []layerEntry{file("a", "A"), file("b", "B")},
+			upper: []layerEntry{{Name: ".wh..wh..opq", Type: tar.TypeReg}, file("b", "C")},
+			want:  map[string]string{"/b": "C"},
+			gone:  []string{"/a"},
+		},
+		{
+			name:  "directory by file",
+			lower: []layerEntry{dir("a/"), file("a/x", "A")},
+			upper: []layerEntry{file("a", "B")},
+			want:  map[string]string{"/a": "B"},
+			gone:  []string{"/a/x"},
+		},
+		{
+			name:  "directory by symlink",
+			lower: []layerEntry{dir("a/"), file("a/x", "A"), dir("c/"), file("c/y", "C")},
+			upper: []layerEntry{link(tar.TypeSymlink, "a", "c")},
+			want:  map[string]string{"/a/y": "C"},
+			gone:  []string{"/a/x"},
+		},
+		{
+			name:  "directory by directory keeps contents",
+			lower: []layerEntry{dir("a/"), file("a/x", "A")},
+			upper: []layerEntry{dir("a/"), file("a/y", "B")},
+			want:  map[string]string{"/a/x": "A", "/a/y": "B"},
+		},
+		{
+			name:  "file through a symlinked parent",
+			lower: []layerEntry{dir("usr/lib/"), file("usr/lib/x", "A"), link(tar.TypeSymlink, "lib", "/usr/lib")},
+			upper: []layerEntry{file("lib/x", "B")},
+			want:  map[string]string{"/usr/lib/x": "B", "/lib/x": "B"},
+		},
+		{
+			name:  "parent replaced by symlink within a layer",
+			lower: []layerEntry{dir("a/"), file("a/x", "A"), dir("c/")},
+			upper: []layerEntry{file("a/y", "B"), link(tar.TypeSymlink, "a", "c"), file("a/z", "C")},
+			want:  map[string]string{"/c/z": "C"},
+			gone:  []string{"/a/x", "/c/y"},
+		},
+		{
+			name:  "whiteout through a symlinked parent",
+			lower: []layerEntry{dir("usr/lib/"), file("usr/lib/x", "A"), link(tar.TypeSymlink, "lib", "/usr/lib")},
+			upper: []layerEntry{{Name: "lib/.wh.x", Type: tar.TypeReg}},
+			gone:  []string{"/usr/lib/x"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := newTestLayout(t).build(tt.lower, tt.upper).Extract(t.TempDir(), "linux", "amd64")
+			if err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			defer result.Root.Close()
+			fsys := NewFS(result, "/")
+			for p, want := range tt.want {
+				if data, err := fsys.ReadFile(p); err != nil || string(data) != want {
+					t.Errorf("ReadFile(%s) = %q, %v; want %q", p, data, err, want)
+				}
+			}
+			for _, p := range tt.gone {
+				if _, err := fsys.Stat(p); err == nil {
+					t.Errorf("%s exists, want it gone", p)
+				}
+				if result.Metadata[p] != nil {
+					t.Errorf("%s still has metadata", p)
+				}
+			}
+		})
 	}
 }
 

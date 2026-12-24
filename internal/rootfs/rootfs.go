@@ -85,6 +85,32 @@ func (r *Root) ReadFile(name string) ([]byte, error) {
 	return r.root.ReadFile(resolved)
 }
 
+// Resolve returns the absolute path that name refers to after following
+// symlinks within the root. If a component doesn't exist, the rest of the path
+// is returned as is.
+func (r *Root) Resolve(name string) (string, error) {
+	resolved, err := r.resolve(name)
+	if err != nil {
+		return "", err
+	}
+	return path.Join("/", resolved), nil
+}
+
+// ResolveParent is like Resolve, but doesn't follow a symlink in the last path
+// component. As in POSIX, a trailing slash means that the last component must be
+// followed too.
+func (r *Root) ResolveParent(name string) (string, error) {
+	base := path.Base(name)
+	if strings.HasSuffix(name, "/") || base == "." || base == ".." {
+		return r.Resolve(name)
+	}
+	dir, err := r.Resolve(path.Dir(name))
+	if err != nil {
+		return "", err
+	}
+	return path.Join(dir, base), nil
+}
+
 // FS returns an fs.FS that accepts absolute paths, suitable for fs.WalkDir.
 func (r *Root) FS() fs.FS {
 	return &absFS{inner: r.root.FS(), cwd: r.cwd}
