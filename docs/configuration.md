@@ -134,8 +134,8 @@ files:
 
 Two accepted forms:
 
-- **Octal string**: `"0755"`. Asserts permission bits exactly. Does not constrain file type.
-- **rwx string**: `"-rwxr-xr-x"`. Same as `ls -l`. The leading character (`-`/`d`/`l`) constrains file type as well.
+- **Octal string**: `"0755"`. Asserts permission bits exactly, including setuid (`4000`), setgid (`2000`), and sticky (`1000`). `"0777"` does not match a `1777` directory. Does not constrain file type.
+- **rwx string**: `"-rwxr-xr-x"`. Same as `ls -l`. The leading character (`-`/`d`/`l`) constrains file type as well. Setuid, setgid, and sticky appear in the execute positions as `s`/`S` and `t`/`T`, so a typical `/tmp` is `"drwxrwxrwt"`.
 
 Parser rule: leading character is a digit → parse as octal; otherwise → parse as rwx. The octal form is quoted to dodge YAML 1.1 vs 1.2 octal-integer differences.
 
