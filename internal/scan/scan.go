@@ -201,7 +201,7 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 		} else if r.Info.Type == tareelf.TypeStatic {
 			report.Summary.Static++
 			report.Summary.OK++
-		} else if r.Deps != nil && r.Deps.HasMissing() {
+		} else if r.Deps != nil && r.Deps.HasErrors() {
 			report.Summary.Errors++
 		} else {
 			report.Summary.DynamicOK++

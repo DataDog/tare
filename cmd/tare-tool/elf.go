@@ -68,14 +68,20 @@ func runElfDeps(args []string) int {
 	}
 
 	for _, dep := range result.Deps {
-		if dep.Status == tareelf.DepOK {
+		switch dep.Status {
+		case tareelf.DepOK:
 			fmt.Printf("  %s => %s [ok]\n", dep.Name, dep.Resolved)
-		} else {
+		case tareelf.DepVersionMismatch:
+			fmt.Printf("  %s => %s [VERSION MISMATCH]\n", dep.Name, dep.Resolved)
+			for _, mv := range dep.MissingVersions {
+				fmt.Printf("    version %s not found (required by %s)\n", mv.Version, mv.RequiredBy)
+			}
+		default:
 			fmt.Printf("  %s => not found [MISSING]\n", dep.Name)
 		}
 	}
 
-	if result.HasMissing() {
+	if result.HasErrors() {
 		return 1
 	}
 	return 0

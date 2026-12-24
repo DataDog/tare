@@ -19,13 +19,24 @@ type DepStatus string
 const (
 	DepOK      DepStatus = "ok"
 	DepMissing DepStatus = "missing"
+
+	// DepVersionMismatch means the library was found, but doesn't define
+	// a symbol version that the binary or one of its libraries requires.
+	DepVersionMismatch DepStatus = "version_mismatch"
 )
 
 // Dep represents a single shared library dependency.
 type Dep struct {
-	Name     string    `json:"name"`
-	Resolved string    `json:"resolved,omitempty"`
-	Status   DepStatus `json:"status"`
+	Name            string           `json:"name"`
+	Resolved        string           `json:"resolved,omitempty"`
+	Status          DepStatus        `json:"status"`
+	MissingVersions []MissingVersion `json:"missing_versions,omitempty"`
+}
+
+// MissingVersion is a symbol version that a library should define but doesn't.
+type MissingVersion struct {
+	Version    string `json:"version"`
+	RequiredBy string `json:"required_by"`
 }
 
 // Interp represents the ELF interpreter (dynamic linker).
@@ -49,13 +60,15 @@ func Deps(fsys rootfs.FS, path string) (*DepsResult, error) {
 	}
 	defer f.Close()
 
-	return DepsFromFile(fsys, f, path)
+	return DepsFromFile(fsys, f, path, path)
 }
 
 // DepsFromFile resolves dependencies from an already-opened ELF file.
 // binaryPath is used for $ORIGIN expansion and as the starting point
 // for recursive resolution of transitive dependencies on the filesystem.
-func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath string) (*DepsResult, error) {
+// displayPath identifies the binary in MissingVersion.RequiredBy; it differs
+// from binaryPath for binaries inside archives.
+func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath string) (*DepsResult, error) {
 	libs, err := f.DynString(elf.DT_NEEDED)
 	if err != nil {
 		return nil, fmt.Errorf("reading DT_NEEDED: %w", err)
@@ -68,7 +81,9 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath string) (*DepsResult, 
 
 	// Interpreter.
 	interp := getInterp(f)
+	interpName := ""
 	if interp != "" {
+		interpName = filepath.Base(interp)
 		status := DepOK
 		if _, err := fsys.Stat(interp); err != nil {
 			status = DepMissing
@@ -76,59 +91,68 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath string) (*DepsResult, 
 		result.Interp = &Interp{Path: interp, Status: status}
 	}
 
-	// Resolve direct dependencies using the in-memory ELF's search paths.
-	searchPaths := collectSearchPaths(f, binaryPath)
-	seen := map[string]string{} // lib name -> resolved path (or "")
-	for _, lib := range libs {
-		if interp != "" && filepath.Base(interp) == lib {
+	// Resolve libraries breadth-first, as the dynamic linker does: the first
+	// object to need a library decides which copy every other object gets.
+	resolved := map[string]string{} // lib name -> resolved path (or "")
+	var queue []string              // resolved libraries whose deps are unvisited
+	enqueue := func(needed, searchPaths []string) {
+		for _, lib := range needed {
+			if _, ok := resolved[lib]; ok || lib == interpName {
+				continue
+			}
+			path := resolveLib(fsys, lib, searchPaths)
+			resolved[lib] = path
+			if path != "" {
+				queue = append(queue, path)
+			}
+		}
+	}
+
+	needs := versionNeeds(f, displayPath)
+	enqueue(libs, collectSearchPaths(f, binaryPath))
+	for len(queue) > 0 {
+		path := queue[0]
+		queue = queue[1:]
+
+		ef, err := openELF(fsys, path)
+		if err != nil {
 			continue
 		}
-		resolved := resolveLib(fsys, lib, searchPaths)
-		seen[lib] = resolved
+		needs = append(needs, versionNeeds(ef, path)...)
+		if needed, err := ef.DynString(elf.DT_NEEDED); err == nil {
+			enqueue(needed, collectSearchPaths(ef, path))
+		}
+		ef.Close()
 	}
 
-	// Recursively resolve transitive dependencies on the filesystem.
-	var resolve func(elfPath string)
-	resolve = func(elfPath string) {
-		ef, err := openELF(fsys, elfPath)
-		if err != nil {
-			return
-		}
-		defer ef.Close()
-
-		sp := collectSearchPaths(ef, elfPath)
-		needed, err := ef.DynString(elf.DT_NEEDED)
-		if err != nil {
-			return
-		}
-		for _, lib := range needed {
-			if _, ok := seen[lib]; ok {
-				continue
+	var missing map[string][]MissingVersion
+	if !usesMusl(interpName, resolved) {
+		missing = missingVersions(fsys, needs, func(lib string) string {
+			if lib == interpName {
+				return interp
 			}
-			if interp != "" && filepath.Base(interp) == lib {
-				continue
-			}
-			resolved := resolveLib(fsys, lib, sp)
-			seen[lib] = resolved
-			if resolved != "" {
-				resolve(resolved)
-			}
-		}
+			return resolved[lib]
+		})
 	}
 
-	// Kick off transitive resolution from each resolved direct dep.
-	for _, resolved := range seen {
-		if resolved != "" {
-			resolve(resolved)
-		}
-	}
-
-	for name, resolved := range seen {
-		dep := Dep{Name: name, Status: DepOK, Resolved: resolved}
-		if resolved == "" {
+	for name, path := range resolved {
+		dep := Dep{Name: name, Status: DepOK, Resolved: path, MissingVersions: missing[name]}
+		if path == "" {
 			dep.Status = DepMissing
+		} else if len(dep.MissingVersions) > 0 {
+			dep.Status = DepVersionMismatch
 		}
 		result.Deps = append(result.Deps, dep)
+	}
+	// The interpreter is normally left out of Deps, but it's also a library
+	// with versions of its own. List it when they don't match.
+	if mv := missing[interpName]; len(mv) > 0 {
+		result.Deps = append(result.Deps, Dep{
+			Name:            interpName,
+			Resolved:        interp,
+			Status:          DepVersionMismatch,
+			MissingVersions: mv,
+		})
 	}
 	sort.Slice(result.Deps, func(i, j int) bool {
 		return result.Deps[i].Name < result.Deps[j].Name
@@ -137,13 +161,14 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath string) (*DepsResult, 
 	return result, nil
 }
 
-// HasMissing returns true if any dependency is unresolved.
-func (r *DepsResult) HasMissing() bool {
-	if r.Interp != nil && r.Interp.Status == DepMissing {
+// HasErrors returns true if any dependency is missing or lacks a required
+// symbol version.
+func (r *DepsResult) HasErrors() bool {
+	if r.Interp != nil && r.Interp.Status != DepOK {
 		return true
 	}
 	for _, d := range r.Deps {
-		if d.Status == DepMissing {
+		if d.Status != DepOK {
 			return true
 		}
 	}

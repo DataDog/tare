@@ -75,7 +75,7 @@ For the full YAML reference, see [docs/configuration.md](docs/configuration.md).
 
 The most common failure mode in distroless migrations is missing shared libraries — a binary or native extension needs `libfoo.so`, but it's not in the minimal base image.
 
-Tare scans every ELF file under a given path (including `.so` files bundled inside JARs), resolves all shared library dependencies, and fails if anything is missing.
+Tare scans every ELF file under a given path (including `.so` files bundled inside JARs), resolves all shared library dependencies, and fails if anything is missing or too old for the binaries that use it (for example, a `libc.so.6` without `GLIBC_2.38`).
 
 ```bash
 # Standalone scan
