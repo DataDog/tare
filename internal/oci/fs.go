@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"strings"
 	"syscall"
 	"time"
 
@@ -18,10 +17,10 @@ var _ rootfs.FS = (*FS)(nil)
 //
 // File contents come from the inner rootfs.FS.
 // Stat and Lstat return metadata from the original tar headers (correct
-// uid/gid/mode) rather than the on-disk values, which may differ when
-// extracting without root privileges.
+// uid/gid/mode) rather than the on-disk values, which differ: see
+// Layout.Extract.
 type FS struct {
-	inner    rootfs.FS
+	inner    *rootfs.Root
 	metadata map[string]*FileMeta // container-absolute path → metadata
 }
 
@@ -50,32 +49,30 @@ func (f *FS) Stat(name string) (fs.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	if meta, ok := f.metadata[name]; ok && meta.Mode.Type()&fs.ModeSymlink == 0 {
+	resolved, err := f.inner.Resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	if meta, ok := f.metadata[resolved]; ok {
 		return &fileInfo{name: realInfo.Name(), meta: meta, real: realInfo}, nil
 	}
-
-	// Path is a symlink in metadata — try to resolve the target.
-	if meta, ok := f.metadata[name]; ok && meta.LinkTarget != "" {
-		target := meta.LinkTarget
-		if !strings.HasPrefix(target, "/") {
-			target = path.Join(path.Dir(name), target)
-		}
-		target = path.Clean(target)
-		if targetMeta, ok := f.metadata[target]; ok && targetMeta.Mode.Type()&fs.ModeSymlink == 0 {
-			return &fileInfo{name: realInfo.Name(), meta: targetMeta, real: realInfo}, nil
-		}
-	}
-
 	return realInfo, nil
 }
 
-// Lstat returns file info from the metadata map without following symlinks.
+// Lstat returns file info from the metadata map without following a symlink
+// in the last path component. Symlinks in parent directories are followed.
 func (f *FS) Lstat(name string) (fs.FileInfo, error) {
 	if meta, ok := f.metadata[name]; ok {
 		return &fileInfo{name: path.Base(name), meta: meta}, nil
 	}
-	return f.inner.Lstat(name)
+	resolved, err := f.inner.ResolveParent(name)
+	if err != nil {
+		return nil, err
+	}
+	if meta, ok := f.metadata[resolved]; ok {
+		return &fileInfo{name: path.Base(name), meta: meta}, nil
+	}
+	return f.inner.Lstat(resolved)
 }
 
 // metaFS wraps an fs.FS to overlay tar metadata on Stat.

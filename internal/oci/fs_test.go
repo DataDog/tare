@@ -203,3 +203,66 @@ func TestFSStatInodes(t *testing.T) {
 		t.Errorf("symlink target inode = %d, want %d", got, a)
 	}
 }
+
+// Paths that go through a symlinked directory must report the image's modes,
+// not the on-disk ones.
+func TestFSMetadataThroughSymlinkedDir(t *testing.T) {
+	tl := newTestLayout(t)
+	l := tl.build([]layerEntry{
+		{Name: "usr/bin/", Type: tar.TypeDir, Mode: 0o755},
+		{Name: "usr/bin/tool", Content: []byte("x"), Mode: 0o555, UID: 1000},
+		{Name: "bin", Type: tar.TypeSymlink, Linkname: "usr/bin"},
+		{Name: "absbin", Type: tar.TypeSymlink, Linkname: "/usr/bin"},
+	})
+	result, err := l.Extract(t.TempDir(), "linux", "amd64")
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	defer result.Root.Close()
+	fsys := NewFS(result, "/")
+
+	for _, p := range []string{"/usr/bin/tool", "/bin/tool", "/absbin/tool"} {
+		for name, stat := range map[string]func(string) (fs.FileInfo, error){"Stat": fsys.Stat, "Lstat": fsys.Lstat} {
+			info, err := stat(p)
+			if err != nil {
+				t.Errorf("%s(%s): %v", name, p, err)
+				continue
+			}
+			if got := info.Mode().Perm(); got != 0o555 {
+				t.Errorf("%s(%s) mode = %o, want 555", name, p, got)
+			}
+			if uid := info.Sys().(*syscall.Stat_t).Uid; uid != 1000 {
+				t.Errorf("%s(%s) uid = %d, want 1000", name, p, uid)
+			}
+		}
+	}
+}
+
+func TestFSLstatTrailingSlash(t *testing.T) {
+	tl := newTestLayout(t)
+	l := tl.build([]layerEntry{
+		{Name: "real/", Type: tar.TypeDir, Mode: 0o750},
+		{Name: "link", Type: tar.TypeSymlink, Linkname: "/real"},
+	})
+	result, err := l.Extract(t.TempDir(), "linux", "amd64")
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	defer result.Root.Close()
+	fsys := NewFS(result, "/")
+
+	for _, p := range []string{"/real/", "/link/"} {
+		info, err := fsys.Lstat(p)
+		if err != nil {
+			t.Errorf("Lstat(%s): %v", p, err)
+			continue
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o750 {
+			t.Errorf("Lstat(%s) mode = %v, want drwxr-x---", p, info.Mode())
+		}
+	}
+	info, err := fsys.Lstat("/link")
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("Lstat(/link) = %v, %v; want a symlink", info, err)
+	}
+}

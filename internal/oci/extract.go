@@ -10,6 +10,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/DataDog/tare/internal/rootfs"
 )
 
 // FileMeta holds the original tar header metadata for a filesystem entry.
@@ -34,9 +36,10 @@ const metadataFile = ".tar-fs.json"
 // Layers are applied in order with whiteout processing. All filesystem
 // writes go through an os.Root opened on destDir.
 //
-// The metadata map records original tar header values (uid/gid/mode) that
-// may not be preserved on disk (uid/gid requires CAP_CHOWN, modes may be
-// affected by umask). It is written to destDir/.tar-fs.json.
+// The metadata map records original tar header values (uid/gid/mode), which
+// aren't preserved on disk: setting uid/gid requires CAP_CHOWN, and modes are
+// widened so that later layers, scans, and cleanup can access every entry.
+// It is written to destDir/.tar-fs.json.
 func (l *Layout) Extract(destDir, goos, goarch string) (*ExtractResult, error) {
 	m, err := l.findManifest(goos, goarch)
 	if err != nil {
@@ -90,6 +93,7 @@ func extractLayer(l *Layout, root *os.Root, desc descriptor, metadata map[string
 	}
 	defer rc.Close()
 
+	parents := newParentResolver(root)
 	tr := tar.NewReader(rc)
 	for {
 		hdr, err := tr.Next()
@@ -104,6 +108,10 @@ func extractLayer(l *Layout, root *os.Root, desc descriptor, metadata map[string
 		if name == "" || name == "." {
 			continue
 		}
+		name, err = parents.resolve(name)
+		if err != nil {
+			return fmt.Errorf("resolving %s: %w", hdr.Name, err)
+		}
 
 		base := path.Base(name)
 
@@ -117,17 +125,28 @@ func extractLayer(l *Layout, root *os.Root, desc descriptor, metadata map[string
 			target := path.Join(path.Dir(name), strings.TrimPrefix(base, ".wh."))
 			root.RemoveAll(target)
 			removeMetadataPrefix(metadata, "/"+target)
+			parents.reset()
 			continue
 		}
 
 		containerPath := "/" + name
+
+		removed, err := removeReplaced(root, name, hdr, metadata)
+		if err != nil {
+			return fmt.Errorf("replacing %s: %w", name, err)
+		}
+		if removed {
+			parents.reset()
+		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := root.MkdirAll(name, 0o755); err != nil {
 				return fmt.Errorf("mkdir %s: %w", name, err)
 			}
-			root.Chmod(name, hdr.FileInfo().Mode().Perm())
+			if err := root.Chmod(name, hdr.FileInfo().Mode().Perm()|0o700); err != nil {
+				return fmt.Errorf("chmod %s: %w", name, err)
+			}
 			metadata[containerPath] = metaFromHeader(hdr)
 
 		case tar.TypeReg, tar.TypeRegA:
@@ -137,19 +156,19 @@ func extractLayer(l *Layout, root *os.Root, desc descriptor, metadata map[string
 			metadata[containerPath] = metaFromHeader(hdr)
 
 		case tar.TypeSymlink:
-			// Remove any existing entry so symlink creation succeeds.
-			root.Remove(name)
 			if err := root.Symlink(hdr.Linkname, name); err != nil {
 				return fmt.Errorf("symlink %s -> %s: %w", name, hdr.Linkname, err)
 			}
+			parents.reset()
 			meta := metaFromHeader(hdr)
 			meta.LinkTarget = hdr.Linkname
 			metadata[containerPath] = meta
 
 		case tar.TypeLink:
-			linkTarget := cleanTarPath(hdr.Linkname)
-			// Remove any existing entry so link creation succeeds.
-			root.Remove(name)
+			linkTarget, err := parents.resolve(cleanTarPath(hdr.Linkname))
+			if err != nil {
+				return fmt.Errorf("resolving link target %s: %w", hdr.Linkname, err)
+			}
 			if err := root.Link(linkTarget, name); err != nil {
 				return fmt.Errorf("link %s -> %s: %w", name, linkTarget, err)
 			}
@@ -173,6 +192,60 @@ func extractLayer(l *Layout, root *os.Root, desc descriptor, metadata map[string
 	return nil
 }
 
+// parentResolver follows symlinks in the parent directories of entry names, so
+// that an entry such as lib/foo is stored and recorded as usr/lib/foo when lib
+// links to /usr/lib.
+type parentResolver struct {
+	root *rootfs.Root
+	dirs map[string]string // directory -> resolved directory
+}
+
+func newParentResolver(root *os.Root) *parentResolver {
+	return &parentResolver{root: rootfs.New(root, "/"), dirs: map[string]string{}}
+}
+
+// resolve returns name with symlinks in its parent directories followed. The
+// last component isn't followed, because entries replace symlinks.
+func (r *parentResolver) resolve(name string) (string, error) {
+	if name == "." {
+		return name, nil
+	}
+	parent := path.Dir(name)
+	dir, ok := r.dirs[parent]
+	if !ok {
+		var err error
+		if dir, err = r.root.Resolve(parent); err != nil {
+			return "", err
+		}
+		r.dirs[parent] = dir
+	}
+	return strings.TrimPrefix(path.Join(dir, path.Base(name)), "/"), nil
+}
+
+// reset forgets resolved directories. It must be called after creating a
+// symlink or removing an entry, since either can change how paths resolve.
+func (r *parentResolver) reset() { clear(r.dirs) }
+
+// removeReplaced removes whatever hdr's entry replaces at name. Writing over it
+// instead would follow a symlink, or change the other names of a hard link.
+// A directory entry for an existing directory keeps the directory's contents.
+// It reports whether anything was removed.
+func removeReplaced(root *os.Root, name string, hdr *tar.Header, metadata map[string]*FileMeta) (bool, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return false, nil // nothing to replace
+	}
+	if !info.IsDir() {
+		delete(metadata, "/"+name)
+		return true, root.Remove(name)
+	}
+	if hdr.Typeflag == tar.TypeDir {
+		return false, nil
+	}
+	removeMetadataPrefix(metadata, "/"+name)
+	return true, root.RemoveAll(name)
+}
+
 func extractRegularFile(root *os.Root, name string, hdr *tar.Header, tr *tar.Reader) error {
 	// Ensure parent directory exists.
 	if dir := path.Dir(name); dir != "." {
@@ -194,7 +267,7 @@ func extractRegularFile(root *os.Root, name string, hdr *tar.Header, tr *tar.Rea
 		return fmt.Errorf("close %s: %w", name, err)
 	}
 
-	if err := root.Chmod(name, hdr.FileInfo().Mode().Perm()); err != nil {
+	if err := root.Chmod(name, hdr.FileInfo().Mode().Perm()|0o600); err != nil {
 		return fmt.Errorf("chmod %s: %w", name, err)
 	}
 
@@ -235,7 +308,16 @@ func applyOpaqueWhiteouts(root *os.Root, dirs map[string]bool, metadata map[stri
 		return fmt.Errorf("root FS does not support ReadDir")
 	}
 
-	for dir := range dirs {
+	for opaque := range dirs {
+		dir, err := newParentResolver(root).resolve(opaque)
+		if err != nil {
+			return fmt.Errorf("resolving %s: %w", opaque, err)
+		}
+		// If the layer replaces a symlink with a directory, the symlink's
+		// target must keep its contents.
+		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
+			continue
+		}
 		entries, err := fsys.ReadDir(dir)
 		if err != nil {
 			// Directory may not exist yet (first layer creating it).
