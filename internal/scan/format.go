@@ -28,9 +28,8 @@ func PrintReport(w io.Writer, report *Report, prefix string) {
 			continue
 		}
 
-		hasMissing := bin.Deps != nil && bin.Deps.HasMissing()
 		status := "ok"
-		if hasMissing {
+		if bin.Deps != nil && bin.Deps.HasErrors() {
 			status = "FAIL"
 		}
 
@@ -47,6 +46,9 @@ func PrintReport(w io.Writer, report *Report, prefix string) {
 		for _, dep := range bin.Deps.Deps {
 			if dep.Status == tareelf.DepMissing {
 				p("  %s => not found\n", dep.Name)
+			}
+			for _, mv := range dep.MissingVersions {
+				p("  %s => %s: version %s not found (required by %s)\n", dep.Name, dep.Resolved, mv.Version, mv.RequiredBy)
 			}
 		}
 	}

@@ -257,6 +257,8 @@ Command tests are skipped when checking an OCI layout directory (no container to
 
 ELF dependency analysis. Walks paths, opens JARs/WARs/EARs to extract `.so` entries, parses each ELF's `DT_NEEDED`, and verifies all libraries resolve in the image filesystem. Catches missing shared library dependencies before runtime.
 
+The scan also fails when a library is present but too old: every symbol version a binary or its libraries require (such as `GLIBC_2.38`) must be defined by the library that resolves. As in the glibc loader, weak requirements and libraries that define no versions are accepted. Binaries that use musl aren't checked, because musl doesn't enforce versions at startup.
+
 ```yaml
 scan:
   - path: /app
@@ -280,7 +282,7 @@ scan:
 
 **Ignore patterns:**
 - Absolute path (starts with `/`): glob match on the binary's path.
-- Bare filename (no `/`): match on dependency library name.
+- Bare filename (no `/`): match on dependency library name. This ignores both a missing library and missing versions.
 - Relative paths are rejected.
 
 The first scan entry also reports informational warnings for missing common runtime files (CA certificates, `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf`). These are informational and do not cause the scan to fail.

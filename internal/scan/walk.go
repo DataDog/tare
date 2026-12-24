@@ -131,7 +131,7 @@ func analyzeBinary(fsys rootfs.FS, path string) *BinaryResult {
 	result := &BinaryResult{Info: info}
 
 	if info.Type == tareelf.TypeDynamic {
-		deps, err := tareelf.DepsFromFile(fsys, ef, path)
+		deps, err := tareelf.DepsFromFile(fsys, ef, path, path)
 		if err != nil {
 			result.Err = err.Error()
 		} else {

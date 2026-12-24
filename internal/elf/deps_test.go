@@ -51,7 +51,7 @@ func TestResolveLib(t *testing.T) {
 	}
 }
 
-func TestHasMissing(t *testing.T) {
+func TestHasErrors(t *testing.T) {
 	tests := []struct {
 		name   string
 		result DepsResult
@@ -60,6 +60,7 @@ func TestHasMissing(t *testing.T) {
 		{"empty", DepsResult{}, false},
 		{"all ok", DepsResult{Deps: []Dep{{Name: "libc.so.6", Status: DepOK}}}, false},
 		{"missing dep", DepsResult{Deps: []Dep{{Name: "libc.so.6", Status: DepMissing}}}, true},
+		{"version mismatch", DepsResult{Deps: []Dep{{Name: "libc.so.6", Status: DepVersionMismatch}}}, true},
 		{"missing interp", DepsResult{Interp: &Interp{Path: "/lib64/ld-linux.so.2", Status: DepMissing}}, true},
 		{"ok interp", DepsResult{Interp: &Interp{Path: "/lib64/ld-linux.so.2", Status: DepOK}}, false},
 		{"mixed", DepsResult{
@@ -69,8 +70,8 @@ func TestHasMissing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.result.HasMissing(); got != tt.want {
-				t.Errorf("HasMissing() = %v, want %v", got, tt.want)
+			if got := tt.result.HasErrors(); got != tt.want {
+				t.Errorf("HasErrors() = %v, want %v", got, tt.want)
 			}
 		})
 	}

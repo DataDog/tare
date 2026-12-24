@@ -89,7 +89,7 @@ func analyzeJarEntry(fsys rootfs.FS, entry jarEntry) *BinaryResult {
 
 	if info.Type == tareelf.TypeDynamic {
 		// Use the jar's directory for $ORIGIN expansion.
-		deps, err := tareelf.DepsFromFile(fsys, f, entry.JarPath)
+		deps, err := tareelf.DepsFromFile(fsys, f, entry.JarPath, displayPath)
 		if err != nil {
 			result.Err = err.Error()
 		} else {
