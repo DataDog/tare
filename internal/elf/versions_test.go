@@ -188,3 +188,37 @@ func TestDepsLoadOrder(t *testing.T) {
 		}
 	}
 }
+
+// $ORIGIN is the directory of the real file, not of a symlink to it.
+func TestDepsOriginThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	for name, f := range map[string]elftest.File{
+		"opt/v1/bin/app":       {Needed: []string{"libfoo.so"}, Runpath: "$ORIGIN/../lib"},
+		"opt/v1/lib/libfoo.so": {},
+	} {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, elftest.Build(t, f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/opt/v1/bin", filepath.Join(dir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	got, err := Deps(rootfs.New(root, "/"), "/current/app", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Dep{{Name: "libfoo.so", Resolved: "/opt/v1/lib/libfoo.so", Status: DepOK}}
+	if !reflect.DeepEqual(got.Deps, want) {
+		t.Errorf("Deps = %+v, want %+v", got.Deps, want)
+	}
+}

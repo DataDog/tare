@@ -1,8 +1,10 @@
 package rootfs
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -111,4 +113,37 @@ func newRoot(t *testing.T, dir, cwd string) *Root {
 	}
 	t.Cleanup(func() { root.Close() })
 	return New(root, cwd)
+}
+
+func TestAbsoluteSymlinkToDirectory(t *testing.T) {
+	dir := t.TempDir()
+	mkdirAll(t, dir, "real")
+	writeFile(t, dir, "real/f", "x")
+	symlink(t, "/real", filepath.Join(dir, "abs"))
+	symlink(t, "real", filepath.Join(dir, "rel"))
+	fsys := newRoot(t, dir, "/")
+
+	for _, link := range []string{"/abs", "/rel"} {
+		if _, err := fsys.Lstat(link + "/f"); err != nil {
+			t.Errorf("Lstat(%s/f): %v", link, err)
+		}
+		if info, err := fsys.Lstat(link + "/"); err != nil || !info.IsDir() {
+			t.Errorf("Lstat(%s/) = %v, %v; want a directory", link, info, err)
+		}
+		if info, err := fsys.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("Lstat(%s) = %v, %v; want a symlink", link, info, err)
+		}
+
+		var walked []string
+		err := fs.WalkDir(fsys.FS(), link, func(p string, _ fs.DirEntry, err error) error {
+			walked = append(walked, p)
+			return err
+		})
+		if want := []string{link, link + "/f"}; err != nil || !slices.Equal(walked, want) {
+			t.Errorf("WalkDir(%s) = %v, %v; want %v", link, walked, err, want)
+		}
+	}
+	if _, err := fsys.Lstat("/abs/nope"); !os.IsNotExist(err) {
+		t.Errorf("Lstat(/abs/nope): got %v, want IsNotExist", err)
+	}
 }

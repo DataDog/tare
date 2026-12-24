@@ -33,6 +33,10 @@ type FS interface {
 	Lstat(name string) (fs.FileInfo, error)
 	ReadFile(name string) ([]byte, error)
 
+	// Resolve returns the absolute path that name refers to after
+	// following symlinks within the root.
+	Resolve(name string) (string, error)
+
 	// FS returns an fs.FS for use with fs.WalkDir.
 	// Unlike a raw os.Root.FS(), this accepts absolute paths.
 	FS() fs.FS
@@ -74,7 +78,11 @@ func (r *Root) Stat(name string) (fs.FileInfo, error) {
 }
 
 func (r *Root) Lstat(name string) (fs.FileInfo, error) {
-	return r.root.Lstat(fix(name, r.cwd))
+	resolved, err := r.ResolveParent(name)
+	if err != nil {
+		return nil, err
+	}
+	return r.root.Lstat(fix(resolved, r.cwd))
 }
 
 func (r *Root) ReadFile(name string) ([]byte, error) {
@@ -113,7 +121,7 @@ func (r *Root) ResolveParent(name string) (string, error) {
 
 // FS returns an fs.FS that accepts absolute paths, suitable for fs.WalkDir.
 func (r *Root) FS() fs.FS {
-	return &absFS{inner: r.root.FS(), cwd: r.cwd}
+	return &absFS{inner: r.root.FS(), root: r}
 }
 
 // resolve walks name component-by-component, following symlinks rooted
@@ -190,11 +198,11 @@ func (r *Root) resolveDepth(name string, depth int) (string, error) {
 	return built, nil
 }
 
-// absFS wraps an fs.FS to accept absolute paths and resolve relative
-// paths against a working directory.
+// absFS wraps the fs.FS of an os.Root to accept the same paths as Root:
+// absolute, relative to the working directory, or through absolute symlinks.
 type absFS struct {
 	inner fs.FS
-	cwd   string
+	root  *Root
 }
 
 var (
@@ -203,10 +211,28 @@ var (
 	_ fs.ReadDirFS = (*absFS)(nil)
 )
 
-func (a *absFS) Open(name string) (fs.File, error)         { return a.inner.Open(fix(name, a.cwd)) }
-func (a *absFS) Stat(name string) (fs.FileInfo, error)     { return a.inner.(fs.StatFS).Stat(fix(name, a.cwd)) }
+func (a *absFS) Open(name string) (fs.File, error) {
+	resolved, err := a.root.resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return a.inner.Open(resolved)
+}
+
+func (a *absFS) Stat(name string) (fs.FileInfo, error) {
+	resolved, err := a.root.resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return a.inner.(fs.StatFS).Stat(resolved)
+}
+
 func (a *absFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	return a.inner.(fs.ReadDirFS).ReadDir(fix(name, a.cwd))
+	resolved, err := a.root.resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return a.inner.(fs.ReadDirFS).ReadDir(resolved)
 }
 
 // fix resolves a path for os.Root:

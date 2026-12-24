@@ -110,7 +110,7 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath, libraryP
 	}
 
 	needs := versionNeeds(f, displayPath)
-	enqueue(libs, collectSearchPaths(f, binaryPath, libraryPath))
+	enqueue(libs, collectSearchPaths(fsys, f, binaryPath, libraryPath))
 	for len(queue) > 0 {
 		path := queue[0]
 		queue = queue[1:]
@@ -121,7 +121,7 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath, libraryP
 		}
 		needs = append(needs, versionNeeds(ef, path)...)
 		if needed, err := ef.DynString(elf.DT_NEEDED); err == nil {
-			enqueue(needed, collectSearchPaths(ef, path, libraryPath))
+			enqueue(needed, collectSearchPaths(fsys, ef, path, libraryPath))
 		}
 		ef.Close()
 	}
@@ -217,8 +217,8 @@ var defaultLibPaths = []string{
 // collectSearchPaths returns library search paths from the ELF binary
 // and the default system paths. elfPath is the path to the binary,
 // used for $ORIGIN expansion.
-func collectSearchPaths(f *elf.File, elfPath, libraryPath string) []string {
-	if resolved, err := filepath.EvalSymlinks(elfPath); err == nil {
+func collectSearchPaths(fsys rootfs.FS, f *elf.File, elfPath, libraryPath string) []string {
+	if resolved, err := fsys.Resolve(elfPath); err == nil {
 		elfPath = resolved
 	}
 	origin := filepath.Dir(elfPath)

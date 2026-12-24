@@ -37,6 +37,8 @@ func NewFS(result *ExtractResult, cwd string) *FS {
 func (f *FS) Open(name string) (*os.File, error)  { return f.inner.Open(name) }
 func (f *FS) ReadFile(name string) ([]byte, error) { return f.inner.ReadFile(name) }
 
+func (f *FS) Resolve(name string) (string, error) { return f.inner.Resolve(name) }
+
 // FS returns an fs.FS that routes Stat through the metadata overlay.
 func (f *FS) FS() fs.FS {
 	return &metaFS{inner: f.inner.FS(), metadata: f.metadata}
