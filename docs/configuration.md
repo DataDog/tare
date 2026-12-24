@@ -333,7 +333,7 @@ These settings apply to every command test. They do not affect file or metadata 
 
 ### Notes on `env` and `PATH`
 
-By default, the harness directory (`/tmp/.tare/bin`) is prepended to the container's `PATH` so toybox applets and `tare-tool` resolve in command tests. If you set `PATH` in `tare.runtime.env`, your value wins — the harness is not silently re-prepended. This is the right behavior when, for example, you want your commands to resolve the image's GNU coreutils rather than toybox's BSD-style ones:
+By default, the harness directory (`/tmp/.tare/bin`) is prepended to the image's `PATH` so toybox applets and `tare-tool` resolve in command tests. If you set `PATH` in `tare.runtime.env`, your value wins — the harness is not silently re-prepended. This is the right behavior when, for example, you want your commands to resolve the image's GNU coreutils rather than toybox's BSD-style ones:
 
 ```yaml
 tare:

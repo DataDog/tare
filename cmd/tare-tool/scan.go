@@ -62,10 +62,11 @@ func runScan(args []string) int {
 	}
 
 	report, err := scan.Run(paths, scan.Options{
-		Ignore:     patterns,
-		Limit:      *scanLimit,
-		NoRuntime:  *noRuntime,
-		TargetArch: *targetArch,
+		Ignore:      patterns,
+		Limit:       *scanLimit,
+		NoRuntime:   *noRuntime,
+		TargetArch:  *targetArch,
+		LibraryPath: os.Getenv("LD_LIBRARY_PATH"),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "scan: %v\n", err)

@@ -13,8 +13,6 @@ import (
 )
 
 func TestRunVersionMismatch(t *testing.T) {
-	t.Setenv("LD_LIBRARY_PATH", "")
-
 	app := elftest.Build(t, elftest.File{
 		Needed: []string{"libc.so.6"},
 		Needs:  []elftest.Need{{Lib: "libc.so.6", Versions: []string{"GLIBC_2.38"}}},

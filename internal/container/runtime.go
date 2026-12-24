@@ -28,9 +28,8 @@ func HarnessBin(tool string) string {
 	return HarnessBinDir + "/" + tool
 }
 
-// DefaultContainerPATH is the fallback PATH applied when the user does
-// not supply one via tare.runtime.env. The harness bin directory is
-// always prepended on top of this.
+// DefaultContainerPATH is the PATH used, after the harness bin directory,
+// for images that don't set one.
 const DefaultContainerPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // Runtime wraps os/exec calls to a container runtime binary (docker, podman, nerdctl).
@@ -121,10 +120,8 @@ func (r *Runtime) start(id string) error {
 	return nil
 }
 
-// exec runs a command inside the container. The container's PATH is
-// composed at session creation (see session.New), so docker exec inherits
-// it without a per-call --env PATH override — letting tare.runtime.env
-// PATH stay effective for command tests.
+// exec runs a command inside the container. See execPATH for how its PATH is
+// chosen.
 func (r *Runtime) exec(opts ExecOpts, args ...string) (int, error) {
 	return r.rawExec(opts, args)
 }

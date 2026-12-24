@@ -307,6 +307,33 @@ func TestContainerRuntimeEnvPATHPrecedence(t *testing.T) {
 	})
 }
 
+func TestContainerImagePATH(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping container integration tests in short mode")
+	}
+
+	const image, imagePATH = "tare-test-image-path", "/opt/bin:/usr/bin"
+	buildImage(t, image, "FROM gcr.io/distroless/static:nonroot\nENV PATH="+imagePATH+"\n")
+	h := newContainerHarness(t, image)
+
+	exactly := func(value string) config.PatternList {
+		return config.PatternList{Patterns: []config.Pattern{{Value: `^` + value + `\s*$`, Match: true}}}
+	}
+	printPATH := config.Run{Argv: []string{container.HarnessBin("sh"), "-c", "echo $PATH"}}
+	no := false
+	cfg := &config.Config{
+		SchemaVersion: 1,
+		Commands: []config.CommandAssertion{
+			{Name: "harness, then image PATH", Run: printPATH, Stdout: exactly(container.HarnessBinDir + ":" + imagePATH)},
+			{Name: "harness false: image PATH only", Run: printPATH, Harness: &no, Stdout: exactly(imagePATH)},
+		},
+	}
+
+	result := h.run(t, cfg)
+	t.Logf("TAP output:\n%s", result.Output)
+	assertAllPass(t, result)
+}
+
 func TestContainerMetadata(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping container integration tests in short mode")
@@ -429,12 +456,17 @@ func TestContainerRootImage(t *testing.T) {
 
 func buildScratchImage(t *testing.T) {
 	t.Helper()
-	cmd := exec.Command("docker", "build", "--platform", "linux/"+runtime.GOARCH, "-t", "tare-test-scratch", "-")
-	cmd.Stdin = strings.NewReader("FROM scratch\n")
+	buildImage(t, "tare-test-scratch", "FROM scratch\n")
+}
+
+func buildImage(t *testing.T, tag, dockerfile string) {
+	t.Helper()
+	cmd := exec.Command("docker", "build", "--platform", "linux/"+runtime.GOARCH, "-t", tag, "-")
+	cmd.Stdin = strings.NewReader(dockerfile)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("building scratch image: %v\n%s", err, stderr.String())
+		t.Fatalf("building %s: %v\n%s", tag, err, stderr.String())
 	}
 }
 

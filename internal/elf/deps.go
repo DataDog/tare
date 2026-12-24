@@ -5,7 +5,6 @@ package elf
 import (
 	"debug/elf"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -52,15 +51,16 @@ type DepsResult struct {
 }
 
 // Deps resolves the shared library dependency tree for a binary.
-// It recursively traces transitive dependencies.
-func Deps(fsys rootfs.FS, path string) (*DepsResult, error) {
+// It recursively traces transitive dependencies. libraryPath is the value of
+// LD_LIBRARY_PATH in the image that fsys belongs to.
+func Deps(fsys rootfs.FS, path, libraryPath string) (*DepsResult, error) {
 	f, err := openELF(fsys, path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	return DepsFromFile(fsys, f, path, path)
+	return DepsFromFile(fsys, f, path, path, libraryPath)
 }
 
 // DepsFromFile resolves dependencies from an already-opened ELF file.
@@ -68,7 +68,8 @@ func Deps(fsys rootfs.FS, path string) (*DepsResult, error) {
 // for recursive resolution of transitive dependencies on the filesystem.
 // displayPath identifies the binary in MissingVersion.RequiredBy; it differs
 // from binaryPath for binaries inside archives.
-func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath string) (*DepsResult, error) {
+// libraryPath is the value of LD_LIBRARY_PATH in the image.
+func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath, libraryPath string) (*DepsResult, error) {
 	libs, err := f.DynString(elf.DT_NEEDED)
 	if err != nil {
 		return nil, fmt.Errorf("reading DT_NEEDED: %w", err)
@@ -109,7 +110,7 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath string) (
 	}
 
 	needs := versionNeeds(f, displayPath)
-	enqueue(libs, collectSearchPaths(f, binaryPath))
+	enqueue(libs, collectSearchPaths(f, binaryPath, libraryPath))
 	for len(queue) > 0 {
 		path := queue[0]
 		queue = queue[1:]
@@ -120,7 +121,7 @@ func DepsFromFile(fsys rootfs.FS, f *elf.File, binaryPath, displayPath string) (
 		}
 		needs = append(needs, versionNeeds(ef, path)...)
 		if needed, err := ef.DynString(elf.DT_NEEDED); err == nil {
-			enqueue(needed, collectSearchPaths(ef, path))
+			enqueue(needed, collectSearchPaths(ef, path, libraryPath))
 		}
 		ef.Close()
 	}
@@ -216,7 +217,7 @@ var defaultLibPaths = []string{
 // collectSearchPaths returns library search paths from the ELF binary
 // and the default system paths. elfPath is the path to the binary,
 // used for $ORIGIN expansion.
-func collectSearchPaths(f *elf.File, elfPath string) []string {
+func collectSearchPaths(f *elf.File, elfPath, libraryPath string) []string {
 	if resolved, err := filepath.EvalSymlinks(elfPath); err == nil {
 		elfPath = resolved
 	}
@@ -234,8 +235,8 @@ func collectSearchPaths(f *elf.File, elfPath string) []string {
 		}
 	}
 
-	if ldPath := os.Getenv("LD_LIBRARY_PATH"); ldPath != "" {
-		paths = append(paths, strings.Split(ldPath, ":")...)
+	if libraryPath != "" {
+		paths = append(paths, strings.Split(libraryPath, ":")...)
 	}
 
 	for _, p := range runpath {

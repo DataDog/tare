@@ -61,8 +61,9 @@ func runCheckOCILayout(sf *sessionFlags, cfg *config.Config, scanPaths, scanIgno
 		}
 
 		failures := testexec.Run(os.Stdout, plan, icfg, testexec.Options{
-			FS:         fsys,
-			NoCommands: true,
+			FS:          fsys,
+			NoCommands:  true,
+			LibraryPath: icfg.Getenv("LD_LIBRARY_PATH"),
 		})
 
 		if failures > 0 {
@@ -100,11 +101,12 @@ func runScanOCILayout(sf *sessionFlags, cfg *config.Config, scanPaths, scanIgnor
 			}
 
 			report, err := scan.Run([]string{entry.Path}, scan.Options{
-				Ignore:     patterns,
-				Limit:      entry.Limit,
-				NoRuntime:  i > 0,
-				FS:         fsys,
-				TargetArch: icfg.Architecture,
+				Ignore:      patterns,
+				Limit:       entry.Limit,
+				NoRuntime:   i > 0,
+				FS:          fsys,
+				TargetArch:  icfg.Architecture,
+				LibraryPath: icfg.Getenv("LD_LIBRARY_PATH"),
 			})
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "error: %v\n", err)

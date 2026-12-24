@@ -49,6 +49,10 @@ type Options struct {
 	// NoCommands skips command tests with a TAP SKIP directive.
 	// Used for OCI layout mode where there is no container to exec in.
 	NoCommands bool
+
+	// LibraryPath is the value of LD_LIBRARY_PATH in the image, used by
+	// scans. See scan.Options.LibraryPath.
+	LibraryPath string
 }
 
 // Run executes a test plan and writes TAP output to w.
@@ -80,7 +84,7 @@ func Run(w io.Writer, plan *testplan.Plan, meta *oci.ImageConfig, opts Options) 
 		case testplan.TypeFileContent:
 			testErr = execFileContent(fsys, t.FileContent)
 		case testplan.TypeScan:
-			testErr = execScan(w, fsys, t.Scan, meta)
+			testErr = execScan(w, fsys, t.Scan, meta, opts.LibraryPath)
 		case testplan.TypeCommand:
 			if opts.NoCommands {
 				fmt.Fprintf(w, "ok %d - %s # SKIP command tests not available for OCI layouts\n", num, t.Name)
@@ -466,7 +470,7 @@ func checkEmpty(label string, total int, empty *bool) error {
 	return nil
 }
 
-func execScan(w io.Writer, fsys rootfs.FS, spec *testplan.ScanSpec, meta *oci.ImageConfig) error {
+func execScan(w io.Writer, fsys rootfs.FS, spec *testplan.ScanSpec, meta *oci.ImageConfig, libraryPath string) error {
 	var patterns []scan.IgnorePattern
 	for _, ig := range spec.Ignore {
 		p, err := scan.ParseIgnorePattern(ig)
@@ -487,6 +491,7 @@ func execScan(w io.Writer, fsys rootfs.FS, spec *testplan.ScanSpec, meta *oci.Im
 		NoRuntime:  spec.NoRuntime,
 		FS:         fsys,
 		TargetArch: targetArch,
+		LibraryPath: libraryPath,
 	})
 	if err != nil {
 		return err

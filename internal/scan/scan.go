@@ -57,6 +57,11 @@ type Options struct {
 	// ELFs are never auto-skipped, since cross-arch on disk usually
 	// indicates a real bug. Empty disables the check.
 	TargetArch string
+
+	// LibraryPath is the value of LD_LIBRARY_PATH in the image. It must
+	// come from the image rather than the current process unless the scan
+	// runs inside the container.
+	LibraryPath string
 }
 
 // Run performs a full scan: walks paths for ELF binaries (including
@@ -67,7 +72,7 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 	limit := DefaultLimit
 	noRuntime := false
 	var fsys rootfs.FS
-	var targetArch string
+	var targetArch, libraryPath string
 	if len(opts) > 0 {
 		ignore = opts[0].Ignore
 		if opts[0].Limit > 0 {
@@ -76,6 +81,7 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 		noRuntime = opts[0].NoRuntime
 		fsys = opts[0].FS
 		targetArch = opts[0].TargetArch
+		libraryPath = opts[0].LibraryPath
 	}
 
 	if fsys == nil {
@@ -122,7 +128,7 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 			for item := range found {
 				var r *BinaryResult
 				if item.jarEntry != nil {
-					r = analyzeJarEntry(fsys, *item.jarEntry)
+					r = analyzeJarEntry(fsys, *item.jarEntry, libraryPath)
 					// Skip cross-arch ELFs only when we know both archs.
 					// Empty Info.Arch usually means the ELF parse failed —
 					// let it fall through to the normal error path.
@@ -134,7 +140,7 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 						continue
 					}
 				} else {
-					r = analyzeBinary(fsys, item.path)
+					r = analyzeBinary(fsys, item.path, libraryPath)
 				}
 				mu.Lock()
 				results = append(results, r)

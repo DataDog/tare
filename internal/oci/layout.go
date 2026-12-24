@@ -29,6 +29,18 @@ type ImageConfig struct {
 	Architecture string `json:"-"`
 }
 
+// Getenv returns the value of an environment variable set in the image, or ""
+// if it's unset. If a variable is repeated, the last value wins, as in Docker.
+func (c *ImageConfig) Getenv(name string) string {
+	value := ""
+	for _, e := range c.Env {
+		if k, v, ok := strings.Cut(e, "="); ok && k == name {
+			value = v
+		}
+	}
+	return value
+}
+
 // Layout represents an opened OCI image layout directory.
 type Layout struct {
 	dir string
