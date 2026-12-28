@@ -176,15 +176,11 @@ func Run(paths []string, opts ...Options) (*Report, error) {
 	var warnings []Warning
 	warnings = append(warnings, disc.warnings...)
 	if !noRuntime {
-		warnings = checkRuntime(fsys)
-		if len(ignore) > 0 {
-			var kept []Warning
-			for _, w := range warnings {
-				if !matchesWarningIgnore(w.Path, ignore) {
-					kept = append(kept, w)
-				}
+		runtimeWarnings := checkRuntime(fsys)
+		for _, w := range runtimeWarnings {
+			if !matchesWarningIgnore(w.Path, ignore) {
+				warnings = append(warnings, w)
 			}
-			warnings = kept
 		}
 	}
 
